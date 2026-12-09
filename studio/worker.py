@@ -687,6 +687,9 @@ def guided_edit(ident, payload):
                 rules['post_narration'] = True
                 rules['narration_seconds'] = seconds
                 rules['applied'].append(f'영상 콘티 첫 {len(said)}줄은 원본에 없는 나레이션 → 첫 약 {seconds:.0f}초 나레이션 자리')
+            # 콘티에 적은 대사 중 원본에서 실제로 말한 줄(후킹·마지막 질문 등)은 길이 때문에 빼지 않는다.
+            rules['conti_lines'] = [line['text'] for line in conti.lines(story_text)
+                                    if line['text'] not in said and len(guided.norm(line['text'])) >= 5]
             rules['conti_hints'] = conti.hints(story_text)
             if rules['conti_hints']:
                 rules['applied'].append('영상 콘티 [실제 반응] 단서(' + ' · '.join(w for ws in rules['conti_hints'].values() for w in ws[:2]) + ')가 든 평가 우선')
