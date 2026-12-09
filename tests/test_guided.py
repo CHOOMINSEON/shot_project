@@ -1014,3 +1014,84 @@ def test_word_said_twice_in_one_breath_keeps_one():
 def test_product_name_joined_by_symbol_stays_one_word():
     # 1122: 콘티로 고친 '허니&페어인데'가 '허니'·'페어'로 갈라져 '필링이랑'이 제품 이름이 됐고, 허니페어 상자 컷이 하나도 안 들어갔다.
     assert guided._name_tokens('이마트24도 허니&페어인데') == ['허니페어']
+
+
+def test_spoken_conti_lines_survive_length_trim_and_open_the_edit():
+    # 퐁신당 1206: 콘티 첫 줄 후킹과 마지막 댓글 질문이 '우선순위 낮은 일반 발화'로 길이 때문에 빠졌다.
+    words, t = [], 1
+    words.append(w(0, ' 아니 하루에 하나씩 뜯는 마시멜로우라는데.', t, t + 2.5))
+    t += 3
+    for i in range(60):
+        words.append(w(i + 1, f' 일반 이야기 {i}번째 문장이에요.', t, t + 2))
+        t += 3
+    words.append(w(98, ' 여러분 하루에 하나씩 뜯으실 건가요?', t, t + 2.5))
+    a = asset(words, t + 5)
+    rules = guided.parse_guideline(default_guideline(), 'vlog')
+    rules['conti_lines'] = ['아니, 하루에 하나씩 뜯는 마시멜로우라는데, 저는 오늘 12칸 다 뜯어보겠습니다',
+                            '여러분이라면 하루에 하나씩 뜯으실 거예요, 한 번에 다 뜯으실 거예요?']
+    result = guided.plan([a], rules, {'v': []}, {})
+    texts = [u['text'] for u in result['units'] if u['kind'] == 'speech']
+    assert any(r['reason_code'] == 'length' for r in result['removed'])
+    assert '마시멜로우라는데' in texts[0]
+    assert any('뜯으실 건가요' in x for x in texts)
+
+
+def test_conti_line_matching_tolerates_number_spelling():
+    lines = ['저는 오늘 12칸 다 뜯어보겠습니다', '여러분이라면 하루에 하나씩 뜯으실 거예요?']
+    assert guided.conti_line_index('저는 오늘 열두 칸 다 뜯어보겠습니다.', lines) == 0
+    assert guided.conti_line_index('이번엔 2번.', lines) is None
+    assert guided.conti_line_index('칸을', lines) is None
+
+
+def test_stray_filler_and_dangling_one_word_fragments_are_dropped():
+    # '칸을'은 다음 말이 3초 뒤에야 나오는 낱말 조각, '음,'은 군말만 있는 조각 → 따로 컷으로 남기지 않는다.
+    words = [w(1, ' 어드벤트 캘린더인데.', 1, 3), w(2, ' 칸을', 3.4, 3.9), w(3, ' 열면 마시멜로우가 들어있대요.', 7, 9.5),
+             w(4, ' 이번에는 10번.', 15, 16.5), w(5, ' 음,', 16.6, 17.2), w(6, ' 굿.', 30, 30.5), w(7, ' 너무 맛있다.', 31, 32.5)]
+    result, _, _ = run(words, style='vlog', duration=40)
+    texts = [u['text'] for u in result['units'] if u['kind'] == 'speech']
+    assert '칸을' not in texts and '음,' not in texts
+    codes = {r['text']: r['reason_code'] for r in result['removed']}
+    assert codes.get('칸을') == 'fragment' and codes.get('음,') == 'filler'
+    assert '굿.' in texts   # 평가 낱말은 조각으로 보지 않는다
+
+
+def test_one_word_that_leads_straight_into_the_next_sentence_is_kept():
+    words = [w(1, ' 먼저', 1, 1.5), w(2, ' 1번부터 뜯어볼게요.', 2.3, 4)]
+    result, _, _ = run(words, style='vlog', duration=10)
+    assert any('먼저' in u['text'] for u in result['units'] if u['kind'] == 'speech')
+    assert not any(r['reason_code'] == 'fragment' for r in result['removed'])
+
+
+def test_silent_eating_is_only_shown_under_a_taste_comment():
+    # 퐁신당 1206(브이로그): 1초짜리 말없는 씹는 컷이 단독으로 16개 남았다. 규칙: 먹는 화면은 소감 말 위에만.
+    words = [w(1, ' 이번엔 1번 열어볼게요.', 1, 3), w(2, ' 너무 맛있다.', 20, 21.5), w(3, ' 이번엔 2번.', 40, 41.5)]
+    frames = [frame(0, 8, 10, {'eating': .3}), frame(1, 10, 12, {'eating': .3}),
+              frame(2, 30, 32, {'eating': .3}, shot=1), frame(3, 32, 34, {'eating': .3}, shot=1)]
+    result, rules, _ = run(words, frames, style='vlog', duration=50)
+    assert rules['face_talk'] and rules['no_silence']
+    for c in result['clips']:
+        assert c['guided']['units'], c   # 말 없는 단독 컷이 없다
+        assert all(u['role'] != 'eating' or u['text'] for u in c['guided']['units'])
+    assert any(r['reason_code'] == 'silence' for r in result['removed'])
+    assert any(c.get('visual_asset_id') for c in result['clips'])   # 먹는 화면은 '너무 맛있다' 위에 얹힘
+
+
+def test_conti_match_accepts_reworded_take_but_not_cut_off_attempt():
+    lines = ['아니, 하루에 하나씩 뜯는 마시멜로우라는데, 저는 오늘 12칸 다 뜯어보겠습니다',
+             '퐁신당 어드벤트 캘린더인데, 초코 여섯 개에 기본 네 개, 신맛도 두 개 들어 있습니다.']
+    assert guided.conti_line_index('저는 오늘 열두 칸 다 열어보겠습니다.', lines) == 0
+    assert guided.conti_line_index('신당 어드벤.', lines) is None   # 끊긴 시도는 보호하지 않는다
+
+
+def test_speech_head_does_not_stop_at_a_short_consonant_closure():
+    # '칸을 열면': '칸'(0.08초) 뒤 약 0.08초 막힘 뒤 '을 열면'. 막힘에서 멈추면 '칸' 첫소리가 잘린다.
+    import numpy as np
+    db = np.full(1000, 45., dtype=np.float32)
+    db[252:262] = 75.          # '칸' 2.52~2.62초
+    db[270:400] = 80.          # '을 열면' 2.70초~ (사이 0.08초 막힘)
+    env = {'rate': 100, 'db': db, 'floor': 42., 'voice': 66.}
+    assert abs(guided.speech_head(env, 3.0) - 2.47) < .02
+    db2 = np.full(1000, 45., dtype=np.float32)
+    db2[200:230] = 80.         # 0.4초 쉰 앞말은 끌어오지 않는다
+    db2[270:400] = 80.
+    assert abs(guided.speech_head({**env, 'db': db2}, 3.0) - 2.65) < .02
